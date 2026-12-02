@@ -22,7 +22,7 @@ check` lists one check per test, addressed as
 `vitest/projects/test-files/tests/test`:
 
 ```bash
-# list what would run, one line per test (runs no container)
+# list what would run, one line per test (no install, no Vitest)
 dagger check -l --all
 
 # every project's tests
@@ -65,7 +65,9 @@ that has it; `--vitest-project` and `--vitest-test-file` narrow that.
 
 #### Test names, and `*`
 
-Listing never runs Vitest, so a file's tests are read from its source. A
+Listing never runs Vitest, so a file's tests are read from its source,
+parsed with [oxc-parser](https://oxc.rs) in one small container per project
+that installs nothing of the project's. A
 test is keyed by its full name as `vitest list` prints it: the names of its
 enclosing `describe`/`suite` calls and its own, joined by ` > `
 (`describe('the sum', () => { it('adds two numbers') })` is
@@ -73,12 +75,18 @@ enclosing `describe`/`suite` calls and its own, joined by ` > `
 is a string literal and every scope around it is the file's top level, the
 callback of a named suite, or a plain `{}` block in one of those. `it`, `test`, `.only`, `.concurrent`,
 `.sequential`, `.shuffle`, `.fails`, `.skipIf(...)` and `.runIf(...)` are
-read; `.skip` and `.todo` tests are not keys.
+read; `.skip` and `.todo` tests are not keys. The call may stand under
+`await` or `void`, or a TypeScript `as`, `satisfies` or `!`, and it may name
+its suite or test function through a renamed import from `vitest`
+(`import { test as check }`), a namespace import (`v.test(...)`) or
+`globalThis`.
 
 Some tests are named only at runtime, and get no key of their own:
 
 - `.each` and `.for` rows;
 - tests made by a `test.extend` fixture;
+- tests registered through any other reference to a suite or test function
+  (`const t = test`, or `it` passed to a helper);
 - tests whose name is not a literal;
 - tests declared in a helper function or another callback, or under a
   condition: `if`/`else`, a loop, `try`/`catch`, `switch`, a ternary or a
@@ -86,8 +94,8 @@ Some tests are named only at runtime, and get no key of their own:
 - every test under a suite that is not named.
 
 A file with any such test gets one more key, `*`, standing for exactly the
-file's tests its source does not name. A file whose source names no test has
-only `*`. `*` is a check like any other: it fails when any of those tests
+file's tests its source does not name. A file whose source names no test, or
+that does not parse, has only `*`. `*` is a check like any other: it fails when any of those tests
 fails, and passes when none does (or none ran).
 
 #### One run per project
@@ -188,7 +196,8 @@ Test files are keyed by their path relative to the project root. They are
 found by one ripgrep search per project with Vitest's default `include`,
 `**/*.{test,spec}.?(c|m)[jt]s?(x)`, pruning `node_modules`, `.git` and the
 subtrees of nested projects, and their tests are read from each file (see
-above). Listing runs no container: no install, no Vitest. A Vitest config is
+above). Listing installs nothing and never runs Vitest: its one container
+per project only parses the test files. A Vitest config is
 code, so it is not evaluated; only the common form that extends Vitest's
 defaults is read from the project's own config file, for the string
 literals it lists:

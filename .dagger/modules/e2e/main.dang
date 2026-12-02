@@ -404,14 +404,35 @@ type E2e {
     "{\n" +
     "  test('in a block', () => {})\n" +
     "}\n" +
+    "void it('voided', () => {})\n" +
+    "await test('awaited', () => {})\n" +
+    "void describe('voided suite', () => { void it('voided inside', () => {}) })\n" +
     "test(`template $" + "{1}`, () => {})\n" +
     "test('top (1+1) [x] {y} /z/', () => { expect(/a/.test('a')).toBe(true) })\n"
 
   """
+  A file reaching suites and tests under other names: renamed imports, a
+  namespace import and globalThis. Property names, and members of the
+  namespace other than suites and tests, are not references to them.
+  """
+  let staticAliasesTest: String! = "import { it, describe as group, test as check, expect } from 'vitest'\n" +
+    "import * as v from 'vitest'\n" +
+    "const obj = { test: 1, it() {} }\n" +
+    "it('direct', () => { expect(obj.test).toBe(1) })\n" +
+    "check('renamed', () => {})\n" +
+    "group('group', () => { check('renamed inside', () => {}) })\n" +
+    "v.it('namespaced', () => { v.expect(1).toBe(1) })\n" +
+    "v.describe('ns', () => { v.test.concurrent('namespaced inside', () => {}) })\n" +
+    "globalThis.test('global', () => {})\n"
+
+  """
   Static names: only literal names whose every enclosing scope is the top
-  level, a named suite's callback or a plain block are keys, nested suites
-  joining with " > "; tests in branches, loops, try/catch, switch,
-  ternaries, helpers and callbacks fall under "*". Listing reads files only.
+  level, a named suite's callback or a plain block are keys, called bare or
+  under await or void, nested suites joining with " > "; tests in branches,
+  loops, try/catch, switch, ternaries, helpers and callbacks fall under "*".
+  Suites and tests are found under renamed imports, a namespace import and
+  globalThis, and TS casts around a call hide none; any other reference to
+  them (const t = test) adds "*". Listing parses files only.
   """
   staticNamesCheck: Void @check {
     let ws = directory
@@ -420,8 +441,18 @@ type E2e {
       .withNewFile("named.test.js", "import { test } from 'vitest'\ntest('one', () => {})\n")
       .withNewFile("none.test.js", "import { test } from 'vitest'\ntest.each([1])('row %i', () => {})\n")
       .withNewFile("empty.test.js", "export const x = 1\n")
+      .withNewFile("aliases.test.js", staticAliasesTest)
+      .withNewFile("references.test.js", "import { it, test } from 'vitest'\nconst t = test\nit('direct', () => {})\nt('through a reference', () => {})\n")
+      .withNewFile("casts.test.ts", "import { it } from 'vitest'\nit('as', () => {}) as unknown\nit('satisfies', () => {}) satisfies unknown\nit('non-null', () => {})!\n")
       .asWorkspace
     let files = vitest.projects(ws).get(key: ".").testFiles(ws)
+    assertPaths(
+      files.get(key: "aliases.test.js").tests.keys,
+      ["direct", "renamed", "group > renamed inside", "namespaced", "ns > namespaced inside", "global"],
+      "tests of aliases.test.js",
+    )
+    assertPaths(files.get(key: "references.test.js").tests.keys, ["direct", "*"], "tests of references.test.js")
+    assertPaths(files.get(key: "casts.test.ts").tests.keys, ["as", "satisfies", "non-null"], "tests of casts.test.ts")
     assertPaths(
       files.get(key: "all.test.js").tests.keys,
       [
@@ -431,6 +462,9 @@ type E2e {
         "outer > in an inner block",
         "s > fails on purpose",
         "in a block",
+        "voided",
+        "awaited",
+        "voided suite > voided inside",
         "top (1+1) [x] {y} /z/",
         "*",
       ],
@@ -439,6 +473,32 @@ type E2e {
     assertPaths(files.get(key: "named.test.js").tests.keys, ["one"], "tests of named.test.js")
     assertPaths(files.get(key: "none.test.js").tests.keys, ["*"], "tests of none.test.js")
     assertPaths(files.get(key: "empty.test.js").tests.keys, ["*"], "tests of empty.test.js")
+    null
+  }
+
+  """
+  Names come from a real parse of the source: template literals with
+  substitutions, regex literals wherever they stand, JSX text and TSX
+  generics hide no suite or test, non-ASCII names are kept as written, and
+  a file that does not parse runs whole under "*".
+  """
+  sourceSyntaxCheck: Void @check {
+    let ws = directory
+      .withNewFile("vitest.config.mjs", "export default {}\n")
+      .withNewFile("templates.test.js", "import { describe, expect, it } from 'vitest'\nconst key = (a, b) => `$" + "{a}{$" + "{b}}`\ndescribe('first', () => {\n  const s = `x-$" + "{'y'}`\n  it('one', () => { expect(s).toBe('x-y') })\n})\ndescribe('second', () => {\n  const t = `$" + "{key('x', 'y')} $" + "{`nested $" + "{'('}`}`\n  it('two', () => { expect(t).toBe('x{y} nested (') })\n})\nit(`$" + "{'templated'}`, () => {})\n")
+      .withNewFile("regex.test.js", "import { describe, it } from 'vitest'\nconst f = (s) => { return /[(]/.test(s) }\n;/[{]/.test('x')\ndescribe('a', () => {\n  it('one', () => {})\n})\n")
+      .withNewFile("jsx.test.jsx", "import { describe, it } from 'vitest'\nconst price = <p>Price (USD</p>\nconst link = (<a>https://example.com</a>)\ndescribe('a', () => {\n  it('one', () => {})\n})\n")
+      .withNewFile("generic.test.tsx", "import { describe, it } from 'vitest'\nconst id = <T,>(x: T): T => x\ndescribe('a', () => {\n  it('one', () => { id(<p>Don't (x</p>) })\n})\n")
+      .withNewFile("unicode.test.js", "import { it } from 'vitest'\nit('café — ok', () => {})\n")
+      .withNewFile("broken.test.js", "import { describe, it } from 'vitest'\ndescribe('a', () => { it('one', () => {\n")
+      .asWorkspace
+    let files = vitest.projects(ws).get(key: ".").testFiles(ws)
+    assertPaths(files.get(key: "templates.test.js").tests.keys, ["first > one", "second > two", "*"], "tests of templates.test.js")
+    assertPaths(files.get(key: "regex.test.js").tests.keys, ["a > one"], "tests of regex.test.js")
+    assertPaths(files.get(key: "jsx.test.jsx").tests.keys, ["a > one"], "tests of jsx.test.jsx")
+    assertPaths(files.get(key: "generic.test.tsx").tests.keys, ["a > one"], "tests of generic.test.tsx")
+    assertPaths(files.get(key: "unicode.test.js").tests.keys, ["café — ok"], "tests of unicode.test.js")
+    assertPaths(files.get(key: "broken.test.js").tests.keys, ["*"], "tests of broken.test.js")
     null
   }
 
