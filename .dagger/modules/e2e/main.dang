@@ -1030,7 +1030,10 @@ type E2e {
         ["foo", "bar", "other"].map { t =>
           assert(
             output.split("\n").any { line =>
-              line.split(" ").filter { word => word != "" }.takeFirst(4) == ["vitest", p, f, t]
+              # The MODULE column is left out when one module owns every
+              # listed check, so accept the row with and without it.
+              let cells = line.split(" ").filter { word => word != "" }
+              cells.takeFirst(4) == ["vitest", p, f, t] or cells.takeFirst(3) == [p, f, t]
             },
             "missing " + p + " " + f + " " + t + ":\n" + output,
           )

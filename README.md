@@ -6,7 +6,7 @@ Vitest reporter with OpenTelemetry support for auto-instrumentation with Dagger.
 
 ### With Dagger
 
-Requires Dagger v1.0.0-beta.22 or later.
+Requires Dagger v1.0.0-beta.26 or later.
 
 ```bash
 dagger install github.com/dagger/vitest
