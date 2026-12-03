@@ -685,6 +685,20 @@ type Vitest {
   }
 
   """
+  Reads test names from test files' sources with oxc-parser; see
+  helpers/static-tests/static-tests.mjs. Its dependencies install once, from
+  the helper's own lockfile, whatever the project uses.
+  """
+  let staticTestsHelper: Container! {
+    helperImage
+      .withMountedCache("/root/.bun/install/cache", cacheVolume("static-tests-bun"))
+      .withEnvVariable("BUN_INSTALL_CACHE_DIR", "/root/.bun/install/cache")
+      .withDirectory("/static-tests", currentModule.source.directory("helpers/static-tests"), exclude: ["node_modules"])
+      .withWorkdir("/static-tests")
+      .withExec(["bun", "install", "--frozen-lockfile", "--production"])
+  }
+
+  """
   Indexes the JSON report of a shared run; see the file.
   """
   let reportHelper: File! {
@@ -828,8 +842,10 @@ type VitestProject {
 
   """
   Test files in this project, keyed by project-relative path, each holding
-  the tests its source names. Listing them runs no container: files come
-  from filePaths and names from reading each file (see staticTests).
+  the tests its source names. Listing them never runs Vitest or installs the
+  project: files come from filePaths, and names from parsing each file's
+  source, in one small container for the whole project (see
+  helpers/static-tests/static-tests.mjs).
   """
   testFiles(ws: Workspace!): VitestTestFiles! {
     let files = filePaths(ws)
@@ -839,19 +855,24 @@ type VitestProject {
       include: ["**/*.test.*", "**/*.spec.*"] + defaultsExtension(configText(ws), "include"),
       exclude: ["**/node_modules", ".git"],
     )
+    # Every file's names in one exec, in the order of files. A file the
+    # helper cannot read or parse names no test, so it gets the rest key.
+    let parsed = JSON.decode(
+      tool.staticTestsHelper
+        .withDirectory("/project", sources)
+        .withNewFile("/files.json", JSON.encode(files))
+        .withExec(["bun", "/static-tests/static-tests.mjs", "/project", "/files.json", "/names.json"])
+        .file("/names.json")
+        .contents,
+    ) :: [{{file: String!, names: [String!]!}}!]!
     VitestTestFiles(
       files: files,
       project: self,
-      entries: files.map { file =>
-        # A file that cannot be read names no test, so it gets the rest key.
-        let text = { sources.file(file).contents } rescue {
-          err: Error => ""
-        }
-        let names = staticTests(text)
+      entries: parsed.map { entry =>
         VitestTestFileSelection(
-          path: file,
-          tests: VitestTests(names: names, path: file, project: self),
-          statics: tool.sorted(names.filter { name => name != restTest }),
+          path: entry.file,
+          tests: VitestTests(names: entry.names, path: entry.file, project: self),
+          statics: tool.sorted(entry.names.filter { name => name != restTest }),
         )
       },
     )
@@ -1316,50 +1337,6 @@ type VitestTestResults {
   }
 }
 
-# Static test names. Listing never runs Vitest, so a file's tests are read
-# from its source: only names written as literals in the source are keys.
-# The scanning helpers follow the Jest module's. Offsets are byte offsets, so
-# the source is made ASCII first.
-
-# A JS string literal: single, double, or backtick without interpolation.
-let stringLiteral = `'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|` + "`" + `(?:[^` + "`" + `$\\]|\\[\s\S])*` + "`"
-
-# A JS regex literal body and flags.
-let regexLiteral = `/(?:[^/\\\n\[*]|\\.|\[(?:[^\]\\\n]|\\.)*\])(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*\])*/[a-z]*`
-
-# Comments, strings and regex literals: everything whose brackets are not
-# code. A regex literal is recognized only after a character that can precede
-# an expression, captured so masking keeps it.
-let tokenPattern = `//[^\n]*|/\*[\s\S]*?\*/|` + stringLiteral + `|([:\[,(=!&|?]\s*)` + regexLiteral
-
-# A run of n filler characters.
-let fill(n: Int!, char: String!): String! {
-  "".padRight(n).replace(" ", char)
-}
-
-# Byte length of an ASCII string.
-let size(s: String!): Int! { s.split("").length }
-
-# Replace comments, strings and regex literals with filler of the same
-# length, so offsets line up with the source while their brackets vanish.
-# Comments read as whitespace, literals as an opaque word.
-let mask(source: String!): String! {
-  source.rewriteMatches(Regexp(tokenPattern)) { m =>
-    let lead = m.captures[0] ?? ""
-    let char = if (m.string.hasPrefix("/")) { " " } else { "_" }
-    lead + fill(m.end - m.start - size(lead), char)
-  }
-}
-
-# A string literal's value, or null when text is anything else.
-let stringValue(text: String!): String {
-  let m = text.trimSpace.match(Regexp(`^(?:'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|` + "`" + `([^` + "`" + `$\\]*)` + "`" + `)$`))
-  if (m == null) {
-    return null
-  }
-  m.captures.join("").replaceMatches(`\\(.)`, "$1")
-}
-
 # The key standing for a file's tests its source does not name.
 let restTest: String! = "*"
 
@@ -1370,123 +1347,4 @@ let escapeName(name: String!): String! {
   name.split(" > ").map { part =>
     part.replaceMatches(`([\\^$.|?*+()\[\]{}/])`, with: "\\$1")
   }.join(" ")
-}
-
-# A call to a Vitest suite or test function with its modifier chain, up to
-# and including the paren that opens its arguments. skipIf and runIf take a
-# condition call before the name; each and for take a table.
-let vitestCall = `\b(describe|suite|it|test)((?:\s*\.\s*(?:skipIf|runIf)\s*\([^()]*\)|\s*\.\s*[A-Za-z]+)*)\s*\(`
-
-# The same with a tagged template table, test.each`...`, masked to filler.
-let taggedCall = `\b(?:describe|suite|it|test)(?:\s*\.\s*[A-Za-z]+)+\s*_`
-
-"""
-The tests a file's source names, as `vitest list` prints them after the
-file path: the literal names of the enclosing suites and of the test,
-joined by " > ". A test is named only when its name is a string literal
-and every scope around it is the file's top level, a named suite's
-callback, or a plain `{}` block in one of those. Inside a helper
-function, a callback, an if/else, a loop, try/catch, switch, or a ternary
-or && / || expression, its name and whether it registers at all depend on
-the run. Tests modified by
-.each, .for or a test.extend fixture, and the tests of a suite that is not
-named, are not named either. Such a test, or a file naming no test, adds the
-key "*". .skip and .todo tests are not keys; skipIf and runIf tests are.
-"""
-let staticTests(text: String!): [String!]! {
-  let source = text.replaceMatches(`[^\x00-\x7F]`, with: "?")
-  let masked = mask(source)
-  # Names are read from the source, where the literals survive, and paired
-  # by offset with the calls found in the masked source, where brackets and
-  # operators in strings and comments are gone.
-  let literals = source
-    .matchAll(Regexp(vitestCall + `\s*(` + stringLiteral + `)\s*[,)]`))
-    .map { m =>
-      let value = stringValue(m.captures[2] ?? "") ?? ""
-      # Non-ASCII characters were flattened, so a name the source does not
-      # hold verbatim was mangled: the pattern would never match it.
-      let kept = if (value.contains("?") and text.contains(value) == false) { "" } else { value }
-      {{start: m.start, name: kept}}
-    }
-  # kind: "describe" (a suite's call), "block" (a plain {} block), "brace"
-  # (any other {}) or "other" (any other bracket, a test's call included).
-  let frames: [{{kind: String!, name: String!, ok: Boolean!, skip: Boolean!}}!]! = []
-  let empty: [String!]! = []
-  let none = {{kind: "other", name: "", ok: false, skip: false}}
-  let state = masked
-    .matchAll(Regexp(
-      `\.\s*(?:describe|suite|it|test)\b|` + taggedCall + `|` + vitestCall + `|\?\?|\?\.|\?|&&|\|\||[;\n(){}\[\]]`,
-    ))
-    # cond is the stack depth at which a ternary or a && / || expression is
-    # open, or -1: a test call in it, or deeper, registers conditionally.
-    .reduce({{stack: frames, out: empty, rest: false, cond: -1}}) { st, m =>
-      let token = m.string
-      let depth = st.stack.length
-      if (token == ")" or token == "}" or token == "]") {
-        let stack = st.stack.dropLast(1)
-        {{stack: stack, out: st.out, rest: st.rest, cond: if (st.cond > stack.length) { -1 } else { st.cond }}}
-      } else if (token == "(" or token == "[") {
-        {{stack: st.stack + [none], out: st.out, rest: st.rest, cond: st.cond}}
-      } else if (token == "{") {
-        # A plain block follows the end of a statement or another brace, or
-        # starts a line after a statement left without a semicolon. On the
-        # line of a `)`, `=>`, else, try, do or an operator, the brace is a
-        # body or an object.
-        let raw = masked.truncate(m.start)
-        let before = raw.trim(" \t\r\n")
-        let afterLine = raw.containsMatch(`\n\s*$`)
-          and before.containsMatch(`[)\]\w$]$`)
-          and before.containsMatch(`(?:^|[^\w$])(?:else|try|finally|do|return|case|default|typeof|void|new|yield|await|in|of)$`) == false
-        let block = before == "" or before.hasSuffix(";") or before.hasSuffix("{") or before.hasSuffix("}") or afterLine
-        let kind = if (block) { "block" } else { "brace" }
-        {{stack: st.stack + [{{kind: kind, name: "", ok: false, skip: false}}], out: st.out, rest: st.rest, cond: st.cond}}
-      } else if (token == ";" or token == "\n") {
-        {{stack: st.stack, out: st.out, rest: st.rest, cond: if (st.cond == depth) { -1 } else { st.cond }}}
-      } else if (token == "?" or token == "&&" or token == "||") {
-        {{stack: st.stack, out: st.out, rest: st.rest, cond: if (st.cond == -1) { depth } else { st.cond }}}
-      } else if (token == "??" or token == "?." or token.hasPrefix(".")) {
-        # Nullish coalescing, optional chaining, or a member such as
-        # regexp.test: nothing declared.
-        st
-      } else if (token.hasSuffix("_")) {
-        # A tagged-template table: its tests are named at runtime.
-        {{stack: st.stack, out: st.out, rest: true, cond: st.cond}}
-      } else {
-        let fn = m.captures[0] ?? ""
-        let mods = m.captures[1] ?? ""
-        let suite = fn == "describe" or fn == "suite"
-        let table = mods.containsMatch(`\.\s*(?:each|for)\b`)
-        let fixture = mods.containsMatch(`\.\s*extend\b`)
-        # Every enclosing scope is a named suite's call, its callback, or a
-        # plain block, and no conditional expression is open.
-        let scope = st.stack.reduce({{ok: true, prev: false}}) { acc, f =>
-          let fine = (f.kind == "describe" and f.ok) or (f.kind == "brace" and acc.prev) or f.kind == "block"
-          {{ok: acc.ok and fine, prev: f.kind == "describe" and f.ok}}
-        }
-        let name = if (table or fixture) { "" } else {
-          literals.filter { l => l.start == m.start }.map { l => l.name }[0] ?? ""
-        }
-        let skip = mods.containsMatch(`\.\s*(?:skip|todo)\b`) or st.stack.any { f => f.skip }
-        let named = scope.ok and st.cond == -1 and name != ""
-        if (suite) {
-          {{
-            stack: st.stack + [{{kind: "describe", name: name, ok: named and table == false, skip: skip}}],
-            out: st.out,
-            rest: st.rest or table,
-            cond: st.cond,
-          }}
-        } else if (fixture or named == false) {
-          # test.extend makes a test function under another name, whose
-          # calls this does not see; any other unnamed test is runtime's.
-          {{stack: st.stack + [none], out: st.out, rest: true, cond: st.cond}}
-        } else if (skip) {
-          {{stack: st.stack + [none], out: st.out, rest: st.rest, cond: st.cond}}
-        } else {
-          let full = (st.stack.filter { f => f.kind == "describe" }.map { f => f.name } + [name]).join(" > ")
-          {{stack: st.stack + [none], out: st.out + [full], rest: st.rest, cond: st.cond}}
-        }
-      }
-    }
-  let names = state.out.uniq
-  if (state.rest or names.length == 0) { names + [restTest] } else { names }
 }

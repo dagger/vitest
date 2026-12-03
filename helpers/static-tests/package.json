@@ -1,0 +1,8 @@
+{
+  "name": "dagger-vitest-static-tests",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "oxc-parser": "0.161.0"
+  }
+}
