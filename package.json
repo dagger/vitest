@@ -23,17 +23,17 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.3.7",
-    "@rollup/plugin-commonjs": "^29.0.0",
-    "@rollup/plugin-json": "^6.1.0",
+    "@rollup/plugin-commonjs": "^29.1.0",
+    "@rollup/plugin-json": "^6.2.0",
     "@rollup/plugin-node-resolve": "^16.0.3",
-    "@rollup/plugin-typescript": "^12.3.0",
+    "@rollup/plugin-typescript": "^12.3.1",
     "@types/bun": "latest",
-    "rollup": "^4.59.0",
-    "tslib": "^2.8.1",
-    "vitest": "^4.1.0"
+    "rollup": "^4.70.0",
+    "tslib": "^2.9.1",
+    "vitest": "^4.1.12"
   },
   "peerDependencies": {
-    "typescript": "^5"
+    "typescript": "^5.9.3"
   },
   "repository": {
     "type": "git",
@@ -55,21 +55,22 @@
   "homepage": "https://github.com/dagger/vitest",
   "dependencies": {
     "@dagger.io/telemetry": "^0.0.5",
-    "@opentelemetry/api-logs": "^0.219.0",
-    "@opentelemetry/sdk-node": "^0.219.0",
-    "@opentelemetry/semantic-conventions": "^1.29.0",
+    "@opentelemetry/api-logs": "^0.220.0",
+    "@opentelemetry/sdk-node": "^0.220.0",
+    "@opentelemetry/semantic-conventions": "^1.45.0",
     "import-in-the-middle": "^2.0.6"
   },
   "overrides": {
-    "@grpc/grpc-js": "^1.14.4",
+    "@grpc/grpc-js": "^1.14.5",
     "@grpc/proto-loader": "^0.8.1",
-    "@opentelemetry/sdk-node": "^0.219.0",
+    "@opentelemetry/propagator-jaeger": "^2.9.0",
+    "@opentelemetry/sdk-node": "^0.220.0",
     "esbuild": "^0.28.1",
     "picomatch": "^4.0.4",
-    "postcss": "^8.5.15",
-    "protobufjs": "^7.6.4",
-    "rollup": "^4.59.0",
-    "vite": "^8.0.0",
+    "postcss": "^8.5.23",
+    "protobufjs": "^8.6.6",
+    "rollup": "^4.70.0",
+    "vite": "^8.1.6",
     "yaml": "^2.8.3"
   }
 }
