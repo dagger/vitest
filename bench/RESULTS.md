@@ -66,7 +66,13 @@ look.
 
 `dagger check --e2e -j 4` on this branch, rebased on `origin/main` and run
 after `engine local-cache prune`: **43 passed, 0 failed** — the same as
-pristine `origin/main`.
+pristine `origin/main`. Re-run green on the bench branch too, which stacks on
+the perf change, so one run covers both.
+
+Reading the log: `✘` lines inside a check are usually part of the assertion —
+much of the suite deliberately makes Vitest fail. The suite-level signal is
+the exit code, and the `dagger check "dag://…"` reproduction commands dagger
+prints once per genuinely failing check. Zero of those means green.
 
 Getting there was harder than it should have been, and the reason is worth
 recording:
