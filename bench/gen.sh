@@ -18,6 +18,14 @@ mkdir -p "$mono/packages/lib/src"
 cat >"$mono/pnpm-workspace.yaml" <<'EOF'
 packages:
   - "packages/*"
+# pnpm refuses a version published more recently than its minimum release age,
+# which fails the install for whatever vitest the benchmark pins.
+minimumReleaseAge: 0
+EOF
+
+# The same setting for the pnpm versions that read it from .npmrc.
+cat >"$mono/.npmrc" <<'EOF'
+minimum-release-age=0
 EOF
 
 cat >"$mono/package.json" <<EOF

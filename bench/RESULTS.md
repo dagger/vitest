@@ -75,6 +75,29 @@ recording:
 - At full concurrency the suite forks 43 Vitest suites at once, which starves
   workers on a laptop. `-j 4` is the honest way to run it here.
 
+## Mounting the source instead of copying it: not worth it
+
+Bazel's `rules_js` links inputs into the sandbox rather than copying them, so
+the question is whether `withDirectory` is costing us. Measured with two
+throwaway functions that lay the same freshly-digested source over the same
+install layer — one copying as `runner` does, one mounting it at a side path —
+on `PKGS=40 FILES=25` (1000 test files) with a real install
+(`node_modules` 38.6M, 42 `node_modules` directories, 227 symlinks):
+
+| | run 1 | run 2 | run 3 | mean |
+| --- | --- | --- | --- | --- |
+| copy | 2194ms | 2117ms | 2179ms | 2191ms |
+| mount | 2117ms | 1986ms | 2055ms | 2053ms |
+
+140ms, ~6%, and that is the ceiling: the probe defeats the cache on every call
+with a unique file, which no real run does.
+
+It is also not reachable without restructuring the container. The install puts
+`node_modules` inside `containerPath(root)` and the source is copied to that
+same path; a mount there would shadow `node_modules`. Buying the 140ms means
+mounting the source elsewhere and linking `node_modules` back in — the kind of
+symlinked layout `rules_js` itself warns about for Vite-shaped tools. Closed.
+
 ## Not measured
 
 - No regression guard in the suite: the optimization is a cache-key change, so
