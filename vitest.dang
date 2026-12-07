@@ -377,6 +377,78 @@ type Vitest {
   }
 
   """
+  Package directories under root, relative to it, that the project at path
+  does not depend on. A run leaves their source out, so editing one does not
+  re-run this project's tests: in a workspace every project installs at the
+  same root, and without this every project would be mounted the whole
+  repository and rerun by any edit in it.
+
+  Only directories holding a package.json are left out, and only for a project
+  below the install root. Everything else under it -- root-level config,
+  shared fixtures, testdata -- is mounted as before.
+  """
+  let unrelatedDirs(ws: Workspace!, root: String!, path: String!): [String!]! {
+    let none: [String!]! = []
+    let rel = if (path == root) {
+      ""
+    } else if (root == ".") {
+      path
+    } else {
+      path.trimPrefix(root + "/")
+    }
+    if (rel == "") {
+      none
+    } else {
+      let dirs = manifestFiles(ws, root).map { file => manifestDir(file) }
+      # The project's own package, the packages it sits inside or holds, and
+      # the install root's: what the run starts from.
+      let seeds = dirs.filter { dir =>
+        dir == "" or dir == rel or rel.hasPrefix(dir + "/") or dir.hasPrefix(rel + "/")
+      }
+      let needed = neededPackages(ws, root, seeds.uniq)
+      dirs
+        .filter { dir => dir != "" and needed.contains(dir) == false }
+        .reduce(none) { acc, dir => acc + [dir, dir + "/**"] }
+        .uniq
+    }
+  }
+
+  # The given package directories and, transitively, every package directory
+  # whose name one of their manifests mentions. A package whose manifest
+  # states no name, or whose name is mentioned somewhere that is not a
+  # dependency, is kept: leaving one out that a test needs breaks the run,
+  # while keeping one only costs a rerun.
+  let neededPackages(ws: Workspace!, root: String!, dirs: [String!]!): [String!]! {
+    let manifests = manifestFiles(ws, root)
+    let texts = manifests
+      .filter { file => dirs.contains(manifestDir(file)) }
+      .map { file => manifestText(ws, root, file) }
+    let grown = (
+      dirs + manifests
+        .filter { file =>
+          let name = packageName(manifestText(ws, root, file))
+          name == "" or texts.any { text => text.contains("\"" + name + "\"") }
+        }
+        .map { file => manifestDir(file) }
+    ).uniq
+    if (grown.length == dirs.length) { dirs } else { neededPackages(ws, root, grown) }
+  }
+
+  # The name a package.json states, or "" when it states none.
+  let packageName(text: String!): String! {
+    if (text.containsMatch(`"name"\s*:\s*"`)) {
+      text.replaceMatches(`(?s)^.*?"name"\s*:\s*"([^"]+)".*$`, with: "$1")
+    } else {
+      ""
+    }
+  }
+
+  # The directory of a root-relative manifest path, "" for the root's own.
+  let manifestDir(file: String!): String! {
+    file.split("/").dropLast(1).join("/")
+  }
+
+  """
   A path relative to dir, normalized; "" for dir itself, and "../..." when
   it leaves the root.
   """
@@ -528,13 +600,16 @@ type Vitest {
   a package.json at or above the project, the install root's dependencies are
   installed and the source laid over them; otherwise npx fetches Vitest on
   demand. The install must have succeeded: see installFailure.
+
+  The source leaves out the packages the project does not depend on, so that
+  editing one does not rerun this project's tests: see unrelatedDirs.
   """
   let runner(ws: Workspace!, project: VitestProject!): Container! {
     let root = installRoot(ws, project.path)
     let mount = root ?? project.path
     let source = ws.directory(
       "/" + join(mount, ""),
-      exclude: ["**/node_modules", ".git"],
+      exclude: ["**/node_modules", ".git"] + unrelatedDirs(ws, mount, project.path),
       gitignore: true,
     )
     let ctr = if (root == null) {
