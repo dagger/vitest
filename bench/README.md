@@ -36,7 +36,7 @@ The real-world counterparts worth re-running the matrix against:
 
 Run after a full `dagger check`, except `cold`/`one-test` which prune first.
 
-| Scenario | Edit | Ideal | v1.4.0 | this branch |
+| Scenario | Edit | Ideal | `main` | this branch |
 | --- | --- | --- | --- | --- |
 | `cold` | pruned engine cache | n/a — baseline cost | all | all |
 | `warm` | none | 0 runs | 0 runs | 0 runs |
@@ -67,8 +67,13 @@ RELEASE=v1.0.0-beta.26 VARIANT=candidate ./bench/bench.sh
 ```
 
 `gen.sh` writes the module source into the fixture's `dagger.toml`:
-`MODULE=github.com/dagger/vitest@v1.4.0` for the released baseline,
-`MODULE=../../..` for this checkout. `ENGINE=cloud` traces the runs in Dagger
+`MODULE=github.com/dagger/vitest@v1.5.0` for a released baseline, or
+`MODULE=../../..` for a checkout. To compare two commits, give each its own
+`git worktree`, copy `bench/` into both and run `gen.sh` in each with the
+default `MODULE` — the fixture is deterministic, so `diff -r` between the two
+`.work/mono` trees should be clean apart from `dagger.toml`. Baseline from
+`origin/main`, not from the newest tag; a tag can be behind and fail for
+reasons already fixed. `ENGINE=cloud` traces the runs in Dagger
 Cloud (worse timing fidelity, better forensics); `ENGINE=local` with
 `prune` is the one to quote.
 

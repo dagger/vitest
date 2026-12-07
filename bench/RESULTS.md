@@ -5,35 +5,45 @@ Engine `v1.0.0-beta.31`, local, one machine. Fixture `PKGS=3 FILES=1 TESTS=2`
 module source in `dagger.toml` differs. Each measurement is one run after a
 warm run, so the cache is populated.
 
-Baseline is the released `github.com/dagger/vitest@v1.4.0`; candidate is this
-branch, which leaves out of a project's source mount the packages it does not
-depend on.
+Baseline is `origin/main` (at the time: `7952046`), candidate is this branch,
+which leaves out of a project's source mount the packages it does not depend
+on. Both run from their own git worktree against a byte-identical fixture
+(`diff -r` clean apart from `dagger.toml`), so only the module source differs.
 
 ## The scenario that matters: edit one package's source
 
 `printf 'export const touched = 3' >> packages/pkg-3/src/index.ts`, then
-`dagger check --vitest`. Per-check wall time from `--progress=plain`:
+`dagger check --vitest -j 4`. Per-check wall time from `--progress=plain`,
+each after a full warm run so the install layer is cached:
 
 | | pkg-1 | pkg-2 | pkg-3 (edited) |
 | --- | --- | --- | --- |
-| v1.4.0 | 17.0s | 16.4s | 15.9s |
-| candidate | **0.2s** | **0.2s** | 2.2s |
+| `origin/main` | 5.6s | 5.6s | 1.8s |
+| candidate | **0.1s** | **0.1s** | 1.9s |
 
-v1.4.0 re-runs all three projects, because every project in a workspace mounts
+`main` re-runs all three projects, because every project in a workspace mounts
 the whole install root. The candidate re-runs only the project whose source
-changed. The saving scales with the number of projects: here 2 of 3 runs are
+changed, and leaves the edited project's own cost untouched (1.8s → 1.9s is
+noise). The saving scales with the number of projects: here 2 of 3 runs are
 skipped, in a 40-package monorepo it would be 39 of 40.
+
+An earlier run of this table on tag `v1.4.0` showed 16–17s rather than 5.6s
+for the unaffected projects. That was a cold install layer inflating the
+baseline; 5.6s is the honest number, and the shape of the result is the same.
 
 ## Correctness: the pruning must not hide a real failure
 
 Breaking an assertion is a timing-free signal — a test that does not re-run
 reports the stale pass. Both variants agree on every case:
 
-| Edit | Expected | v1.4.0 | candidate |
+| Edit | Expected | baseline | candidate |
 | --- | --- | --- | --- |
 | `pkg-3/src`: `a + b` → `a + b + 1` | pkg-3's 2 checks fail | 2 failed, 4 passed | 2 failed, 4 passed |
 | `lib/src`: `n * scale` → `n * scale + 1` | all 6 fail (every project imports it) | 6 failed | 6 failed |
 | none (clean tree) | all 6 pass | 6 passed | 6 passed |
+
+Re-confirmed against `origin/main` on the fixed fixture: breaking
+`@bench/lib` fails all 6 checks on the candidate.
 
 The second row is the one that matters for the dependency closure: the shared
 workspace package is still mounted for every project that depends on it, so
