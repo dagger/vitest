@@ -341,8 +341,16 @@ function does not fail the command when the check fails.
 
 #### Files outside the project
 
-Only the project's install root is mounted into the test container. When a
-test reads a file that lives outside it — typically a fixture shared with code
+Only the project's install root is mounted into the test container, minus the
+packages the project does not depend on: in a workspace every project installs
+at the same root, so without that an edit to any package would rerun every
+project's tests. A package is kept when the project's package, or one it
+depends on, mentions its name, and when its own `package.json` states no name.
+Anything under the install root that is not a package directory — root-level
+config, shared fixtures, `testdata` — is mounted as before.
+
+When a test reads a file that lives outside the install root, or inside a
+package the project does not depend on — typically a fixture shared with code
 elsewhere in a monorepo — list workspace-root patterns in `includeExtraFiles`.
 They are mounted at their workspace-relative paths, so relative imports that
 escape the install root resolve as they do on disk:
