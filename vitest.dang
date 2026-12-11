@@ -543,6 +543,13 @@ type Vitest {
     nodeBase(packageManagerFor(ws, root))
       .withDirectory(containerPath(root), installInputs(ws, root))
       .withWorkdir(containerPath(root))
+      # ANY so installFailure can quote the command and its output; a strictly
+      # failing exec raises with only "exit code: N" and its filesystem is
+      # gone. The trade is that a failed install is a successful exec and is
+      # cached, so a transient one replays until the cache is pruned. Making
+      # this strict and asking a second ANY exec for the message would not
+      # help: expect is part of the exec cache key, so the two never share
+      # work and every successful install would run twice.
       .withExec(installCommand(ws, root), expect: ReturnType.ANY)
   }
 
@@ -819,6 +826,11 @@ type Vitest {
           redirectStdout: reportDir + "/stdout.log",
           redirectStderr: reportDir + "/stderr.log",
           daggerInDaggerNewSession: true,
+          # Required: failing tests exit non-zero and the report has to be
+          # read out of this container afterwards. So a run that failed for a
+          # reason that was not the tests — a worker Vitest could not start on
+          # a saturated machine — is cached as a result too, and replays
+          # identically until pruned. See "A failure that will not go away".
           expect: ReturnType.ANY,
         )
       let indexed = helperImage

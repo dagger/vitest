@@ -399,6 +399,28 @@ and fail.
 Such tests are usually slower than the 5s Vitest allows by default, so raise
 `testTimeout` in your Vitest config.
 
+#### A failure that will not go away
+
+The install and the Vitest run are executed so that a non-zero exit is read
+rather than raised, which is what lets a failure be reported with the command
+and the end of its output instead of a bare exit code. The cost is that such
+a run is a *successful* execution as far as the engine is concerned, so it is
+cached like any other: a failure caused by something transient — a registry
+blip, or Vitest failing to start a worker because the machine was saturated —
+is replayed on every later run, with the same message every time, which reads
+exactly like a deterministic failure.
+
+If a failure looks like it should not be happening, and especially if it is
+identical across runs and mentions workers or the network rather than your
+assertions, drop the cached result and run it again:
+
+```shell
+dagger core engine local-cache prune
+```
+
+Running fewer checks at once (`dagger check -j 4`) avoids the saturation that
+causes the worker variety in the first place.
+
 ### As a library
 
 If you prefer to directly install the vitest library, run:
