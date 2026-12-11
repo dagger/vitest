@@ -848,7 +848,21 @@ type Vitest {
   Build the otel library
   """
   let buildLibrary: Directory! {
-    let module = currentModule.source.filter(exclude: ["tests", "helpers", "vitest.dang", "dagger-module.toml", ".dagger", "biome.json", "dist", "node_modules"])
+    # Named rather than excluded: with a denylist every file the list does not
+    # mention rebuilds this, so editing the README or adding a directory
+    # invalidates the reporter for every caller. These are what `bun install`
+    # and `bun run build` read — rollup's config and tsconfig.json for
+    # build:js, tsconfig.build.json (which extends it) for build:types.
+    let module = currentModule.source.filter(
+      include: [
+        "src/**",
+        "package.json",
+        "bun.lock",
+        "rollup.config.mjs",
+        "tsconfig.json",
+        "tsconfig.build.json",
+      ],
+    )
 
     container
       .from("oven/bun:1.3.0-alpine@sha256:37e6b1cbe053939bccf6ae4507977ed957eaa6e7f275670b72ad6348e0d2c11f")
