@@ -891,7 +891,9 @@ type E2e {
       # ripgrep, else a GNU grep; BusyBox's lacks the options it needs.
       .withExec(["apk", "add", "--no-cache", "ripgrep"])
       .withEnvVariable("NO_COLOR", "1")
-      .withDirectory("/source", ws.directory("/", exclude: ["**/node_modules", "dist", ".git"]))
+      # dist stays: the module ships the otel reporter built, and the runs
+      # below load it from the copy mounted here.
+      .withDirectory("/source", ws.directory("/", exclude: ["**/node_modules", ".git"]))
       .withDirectory("/work", fixture)
       .withNewFile("/work/.git/HEAD", "ref: refs/heads/main\n")
       .withNewFile(
@@ -1359,6 +1361,18 @@ type E2e {
       ["--vitest-test=HelloWorld > renders properly"],
       passed: 1,
     )
+    null
+  }
+
+  """
+  The committed otel reporter in dist is what src builds. It ships built so
+  that no caller runs rollup or installs the build toolchain on first use,
+  which only holds while the two stay in step.
+  """
+  reporterFreshCheck: Void @check {
+    let stale = vitest.reporterStaleness
+    assert(stale == null, stale ?? "")
+
     null
   }
 }
