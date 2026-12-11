@@ -282,7 +282,9 @@ build = true
 # Flags to pass to every vitest run, and to `list`. Default: [].
 flags = ["--reporter=verbose"]
 # The base container, with Node.js installed: an image reference, or a
-# dag:// address of a function that returns a Container. Default: "node:25-alpine".
+# dag:// address of a function that returns a Container. Defaults to
+# "node:25-alpine" pinned by digest, so runs stay reproducible and cached
+# layers survive the tag moving; set this to track the tag yourself.
 baseImage = "node:25-alpine"
 # Extra workspace files mounted at their paths (see below). Default: [].
 includeExtraFiles = []
