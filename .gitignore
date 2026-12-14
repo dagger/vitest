@@ -1,2 +1,5 @@
 node_modules
 dist
+# The otel reporter's own dist is committed, so no caller has to build it on
+# first use. Keep it in step with src: `dagger check --e2e` fails if it drifts.
+!/dist/
