@@ -295,17 +295,17 @@ type E2e {
     assert(pairFailed, "a subset holding a failing file passed")
 
     let outside = { pair.get(key: "src/a.test.tsx").path } rescue {
-      err: Error => "rejected"
+      err: Error! => "rejected"
     }
     assert(outside == "rejected", "get accepted a key outside the subset")
 
     let unknown = { tests.subset(keys: ["src/nope.test.ts"]).keys.join(","); "accepted" } rescue {
-      err: Error => "rejected"
+      err: Error! => "rejected"
     }
     assert(unknown == "rejected", "subset accepted an unknown key")
 
     let duplicate = { tests.subset(keys: [one, one]).keys.join(","); "accepted" } rescue {
-      err: Error => "rejected"
+      err: Error! => "rejected"
     }
     assert(duplicate == "rejected", "subset accepted a duplicate key")
 
@@ -356,7 +356,7 @@ type E2e {
     run(tests.get(key: one).test(ws, selection: only))
     run(tests.get(key: "top").test(ws, selection: files))
     let failed = { run(tests.get(key: "fails").test(ws, selection: only)); "passed" } rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assert(failed.contains("fails failed"), "the failing test check did not report its failure: " + failed)
 
@@ -629,7 +629,7 @@ type E2e {
       vitest(flags: ["--no-such-flag"]).projects(ws).get(key: ".").list(ws)
       "listed"
     } rescue {
-      err: Error => "failed"
+      err: Error! => "failed"
     }
     assert(badFlag == "failed", "list ignored the flags setting")
 
@@ -640,7 +640,7 @@ type E2e {
       vitest.projects(broken).get(key: ".").list(broken)
       "listed"
     } rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assert(brokenList.contains("vitest list failed"), "list hid a collection error: " + brokenList)
 
@@ -669,7 +669,7 @@ type E2e {
   """
   let outcome(tool: Vitest!, ws: Workspace!, path: String!): String! {
     { tool.projects(ws).get(key: path).test(ws); "passed" } rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
   }
 

@@ -239,7 +239,7 @@ type Vitest {
       packageManager
     } else {
       let text = { ws.file("/" + join(root, "package.json")).contents } rescue {
-        err: Error => ""
+        err: Error! => ""
       }
       let declared = if (text.contains("\"packageManager\"")) {
         text.replaceMatches(`(?s)^.*"packageManager"\s*:\s*"([a-zA-Z]+)@.*$`, with: "$1")
@@ -279,7 +279,7 @@ type Vitest {
         root,
       )
     } rescue {
-      err: Error => ["**"]
+      err: Error! => ["**"]
     }
     ws.directory(
       "/" + join(root, ""),
@@ -811,7 +811,7 @@ type Vitest {
         stepFailure(ran, "vitest")
       }
     } rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
   }
 
