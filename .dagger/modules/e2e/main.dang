@@ -914,9 +914,21 @@ type E2e {
   }
 
   """
-  Run `dagger check` with args through the CLI and return its report output
-  after asserting its exit status and check totals and that it contains
-  every message.
+  Return the report output of a `dagger check` run after asserting its exit
+  status and check totals and that it contains every message.
+  """
+  let checkedOutput(result: Container!, passed: Int!, failed: Int!, messages: [String!]!): String! {
+    let output = result.stdout + result.stderr
+    assert((result.exitCode == 0) == (failed == 0), "unexpected check exit status:\n" + output)
+    assert(checkSummaryMatches(output, passed, failed), "unexpected Dagger check totals:\n" + output)
+    messages.map { message =>
+      assert(output.contains(message), "missing " + message + ":\n" + output)
+    }
+    output
+  }
+
+  """
+  Run `dagger check` with args through the CLI and return its checkedOutput.
   """
   let selectedCheck(
     ws: Workspace!,
@@ -929,13 +941,7 @@ type E2e {
     attempt: String! = "",
   ): String! {
     let result = cli(ws, fixture, ["--progress=report", "check", "--generated=false"] + args, settings, attempt)
-    let output = result.stdout + result.stderr
-    assert((result.exitCode == 0) == (failed == 0), "unexpected check exit status:\n" + output)
-    assert(checkSummaryMatches(output, passed, failed), "unexpected Dagger check totals:\n" + output)
-    messages.map { message =>
-      assert(output.contains(message), "missing " + message + ":\n" + output)
-    }
-    output
+    checkedOutput(result, passed, failed, messages)
   }
 
   """
@@ -1506,6 +1512,113 @@ type E2e {
       .withDirectory("builds", failingScriptProject("build", "build", counters + "/build"))
     failedSetupSession(ws, fixture, "1")
     failedSetupSession(ws, fixture, "2")
+    null
+  }
+
+  """
+  `dagger check` with args on the Git ref url, in a session of its own.
+  """
+  let gitRefCheck(url: String!, args: [String!]!, attempt: String!): Container! {
+    container
+      .from("alpine:3.23")
+      .withEnvVariable("NO_COLOR", "1")
+      .withWorkdir("/elsewhere")
+      .withEnvVariable("DAGGER_VITEST_E2E_ATTEMPT", attempt)
+      .withExec(
+        ["/dev/.dagger/dagger", "-W", url, "--progress=report", "check", "--generated=false"] + args,
+        expect: ReturnType.ANY,
+        daggerInDaggerNewSession: true,
+      )
+  }
+
+  """
+  The rerun rules in a Git-ref workspace, as CI has, where the engine keeps a
+  check by the content of its inputs. Across two sessions on one engine, a
+  project with failing tests, one whose install fails and one whose build fails
+  each run again, a project whose tests all pass does not, and a check that
+  passed beside a failing one is kept, though its test would fail if the check
+  read the second run. The last session asks probe how often each ran.
+  """
+  rerunGitRefCheck(ws: Workspace!): Void @check {
+    let counters = "/root/.npm/dagger-vitest-e2e/" + UUID.v7
+    let fails = counters + "/fails"
+    let passes = counters + "/passes"
+    let install = counters + "/install"
+    let build = counters + "/build"
+    # One dagger.toml serves every project, and it turns the build step on.
+    let buildable = "{\"name\":\"n\",\"type\":\"module\",\"scripts\":{\"build\":\"true\"},\"devDependencies\":{\"vitest\":\"^4.1.11\"}}\n"
+    let repo = directory
+      .withDirectory("module", ws.directory("/", exclude: ["**/node_modules", ".git", ".dagger", "dagger.toml"]))
+      .withNewFile("dagger.toml", "[modules.vitest]\nsource = \"module\"\n\n[modules.vitest.settings]\nbuild = true\n")
+      .withDirectory(
+        "fails",
+        countedProject(fails)
+          .withNewFile("package.json", buildable)
+          .withNewFile("a.test.js", countingTests(fails, "one"))
+          .withNewFile("b.test.js", countingTests(fails, "two"))
+          .withNewFile(
+            "c.test.js",
+            countRuns + "import { test } from 'vitest'\ntest('passes in the first run', () => { if (runs('" + fails + "') > 1) throw new Error('read a later run') })\n",
+          ),
+      )
+      .withDirectory(
+        "passes",
+        countedProject(passes)
+          .withNewFile("package.json", buildable)
+          .withNewFile("d.test.js", "import { test } from 'vitest'\ntest('three', () => {})\ntest('four', () => {})\n"),
+      )
+      .withDirectory("installs", failingScriptProject("postinstall", "install", install))
+      .withDirectory("builds", failingScriptProject("build", "build", build))
+      .withDirectory(
+        "probe",
+        npmProject
+          .withNewFile("package.json", buildable)
+          .withNewFile(
+            "probe.test.js",
+            countRuns + "import { test } from 'vitest'\ntest('counts', () => { throw new Error('counted fails=' + runs('" + fails + "') + ' passes=' + runs('" + passes + "') + ' install=' + runs('" + install + "') + ' build=' + runs('" + build + "')) })\n",
+          ),
+      )
+    let server = container
+      .from("alpine:3.23")
+      .withExec(["apk", "add", "--no-cache", "git", "git-daemon"])
+      .withDirectory("/repo", repo)
+      .withWorkdir("/repo")
+      .withExec(["sh", "-c", "git init -q -b main && git add -A && git -c user.email=e2e@localhost -c user.name=e2e commit -qm fixture && git clone -q --bare . /srv/repo.git"])
+      .withExposedPort(9418)
+      .withDefaultArgs(["git", "daemon", "--export-all", "--base-path=/srv"])
+      .asService
+    server.start
+    # A Git URL's host needs a dot, which a service's hostname lacks, so the
+    # URL holds the server's address.
+    let address = container
+      .from("alpine:3.23")
+      .withServiceBinding("git", server)
+      .withEnvVariable("DAGGER_VITEST_E2E_ATTEMPT", counters)
+      .withExec(["sh", "-c", "getent hosts git | cut -d' ' -f1"])
+      .stdout
+      .trimSpace
+    let url = "git://" + address + "/repo.git@main"
+
+    # One check at a time, as in rerunFailedCheck.
+    let selected = ["--parallel=1", "--vitest-project=fails", "--vitest-project=passes", "--vitest-project=installs", "--vitest-project=builds"]
+    checkedOutput(
+      gitRefCheck(url, selected, counters + "/1"),
+      passed: 5,
+      failed: 6,
+      messages: ["one failed in run 1", "two failed in run 1", "install run 1", "build run 1"],
+    )
+    checkedOutput(
+      gitRefCheck(url, selected, counters + "/2"),
+      passed: 5,
+      failed: 6,
+      messages: ["one failed in run 2", "two failed in run 2", "install run 2", "build run 2"],
+    )
+    checkedOutput(
+      gitRefCheck(url, ["--vitest-project=probe"], counters + "/probe"),
+      passed: 0,
+      failed: 1,
+      messages: ["counted fails=2 passes=1 install=2 build=2"],
+    )
     null
   }
 
