@@ -1002,7 +1002,7 @@ type E2e {
       fixture,
       ["--vitest-project=p1", "--vitest-test-file=a.test.js", "--vitest-test=foo"],
       passed: 1,
-      messages: ["vitest-project=p1&vitest-test-file=a.test.js&vitest-test=foo"],
+      messages: ["vitest-project=p1 vitest-test-file=a.test.js vitest-test=foo"],
     )
     null
   }
@@ -1104,6 +1104,26 @@ type E2e {
   }
 
   """
+  The rows of the table `check -l` prints between its two rules, cells joined
+  by a space. It leaves blank the leading cells that repeat the row above, so
+  a row takes the cells it lacks from that one.
+  """
+  let listedRows(output: String!): [String!]! {
+    let none: [String!]! = []
+    output.split("\n").reduce({{rules: 0, above: none, rows: none}}) { table, line =>
+      let words = line.split(" ").filter { word => word != "" }
+      if (line.hasPrefix("---")) {
+        {{rules: table.rules + 1, above: table.above, rows: table.rows}}
+      } else if (table.rules != 1) {
+        table
+      } else {
+        let row = table.above.dropLast(words.length) + words
+        {{rules: table.rules, above: row, rows: table.rows + [row.join(" ")]}}
+      }
+    }.rows
+  }
+
+  """
   Listing runs no tool: a project that cannot be installed and one whose
   config cannot be loaded both list every test of every file.
   """
@@ -1111,17 +1131,16 @@ type E2e {
     let listed = cli(ws, brokenSetupFixture, ["--progress=report", "check", "-l", "--all", "--generated=false"], "")
     let output = listed.stdout + listed.stderr
     assert(listed.exitCode == 0, "listing failed:\n" + output)
+    let rows = listedRows(output)
     ["p1", "p2"].map { p =>
       ["a.test.js", "b.test.js", "unused.test.js"].map { f =>
         ["foo", "bar", "other"].map { t =>
+          let cells = p + " " + f + " " + t
+          # The MODULE column is left out when one module owns every listed
+          # check, so accept the row with and without it.
           assert(
-            output.split("\n").any { line =>
-              # The MODULE column is left out when one module owns every
-              # listed check, so accept the row with and without it.
-              let cells = line.split(" ").filter { word => word != "" }
-              cells.takeFirst(4) == ["vitest", p, f, t] or cells.takeFirst(3) == [p, f, t]
-            },
-            "missing " + p + " " + f + " " + t + ":\n" + output,
+            rows.any { row => row == cells or row == "vitest " + cells },
+            "missing " + cells + ":\n" + output,
           )
         }
       }
