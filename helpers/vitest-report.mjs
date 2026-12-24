@@ -4,11 +4,11 @@
 // selection, which the module sorts before writing it, so test names and file
 // paths never become file names.
 //
-// It reads Vitest's JSON report right after the run. When every check passed it
-// writes the results. Otherwise it prints the failures as one bounded report
-// and exits 1: that fails the exec, so the engine does not keep the run for
-// another session, and only its output survives. --from-failed writes the
-// results from that printed report.
+// It reads Vitest's JSON report right after the run. When Vitest and every
+// check passed it writes the results. Otherwise it prints one bounded report of
+// the failures and exits 1: the exec has failed, so the engine does not keep
+// the run for another session, and only its output survives. --from-failed
+// writes the results from that printed report.
 //
 // A selected file lists its selected names and its static names (every name
 // its source gives a test). The name "*" stands for the file's other tests:
@@ -386,7 +386,10 @@ function main() {
     stderr,
     bail: opts.bail === "true",
   });
-  if (summary.every((check) => check.failure === null)) {
+  // Vitest can fail with every selected check passing, as when a test their
+  // name pattern also matched fails. The exec fails then too, so those passes
+  // travel in the report.
+  if (exitCode === 0 && summary.every((check) => check.failure === null)) {
     write(opts.output, summary.map((check) => [check.key, ""]));
   } else {
     process.stdout.write(compact(summary));

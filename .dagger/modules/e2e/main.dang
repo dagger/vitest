@@ -1527,7 +1527,7 @@ type E2e {
   reportHelperCheck(ws: Workspace!): Void @check {
     container
       .from("node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4")
-      .withDirectory("/helpers", ws.directory("/helpers", include: ["vitest-report*.mjs"]))
+      .withDirectory("/helpers", ws.directory("/helpers", include: ["vitest-report*.mjs", "vitest-run.sh"]))
       .withExec(["node", "--test", "/helpers/vitest-report.test.mjs"])
       .sync
     null
