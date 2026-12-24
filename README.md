@@ -6,7 +6,7 @@ Vitest reporter with OpenTelemetry support for auto-instrumentation with Dagger.
 
 ### With Dagger
 
-Requires Dagger v1.0.0-beta.26 or later.
+Requires Dagger v1.0.0-beta.33 or later.
 
 ```bash
 dagger install github.com/dagger/vitest
@@ -121,9 +121,9 @@ projects have separate runs, with their own install and container.
   inline projects set.
 
 The run writes Vitest's JSON report (`--reporter=json`, next to
-`--reporter=default` unless `flags` names reporters of its own), and one
-indexing step, in a pinned image, reads it once and writes a bounded result
-per check; each check reads only its own. How results are attributed:
+`--reporter=default` unless `flags` names reporters of its own), and a helper
+reads it once, in the same container, and writes a result per check; each
+check reads only its own. How results are attributed:
 
 - A selected named test that fails fails its own check only.
 - A test the source does not name that fails fails its file's `*` check
@@ -145,10 +145,20 @@ per check; each check reads only its own. How results are attributed:
   `--bail` in `flags`, tests that never started after a reported failure
   are not blamed for it.
 
-Messages keep the last 32 KiB of each diagnostic and mark what they cut.
-Logs and test spans belong to the check that starts the shared run; the
-other checks share its result. A run is cached like any other container
-operation: running unchanged tests again reuses the previous result.
+An assertion message keeps at most its first 32 KiB and Vitest's captured
+output its last 32 KiB, and a cut is marked. Logs and test spans belong to the
+check that starts the shared run; the other checks share its result.
+
+A run that exits 0 with every selected check passing is kept: running
+unchanged tests again reuses it. Any other run is not, so it runs again the
+next time a session asks for its results, such as a rerun of a failed check.
+The run exits with Vitest's status, or with 1 when Vitest exited 0 and a
+selected check failed, and the engine keeps no failed exec. The results of a
+failed run are read from what it printed, a report of the failed checks cut to
+fit: when many or long messages don't fit, they are cut shorter, and then left
+out, and a message that was cut or left out says so. If even the list of
+failed checks does not fit, every check of the run fails with "too many failed
+tests to report".
 
 The collections also have plain functions, which are not checks:
 `VitestProjects.test(ws)` runs every project, `VitestTestFiles.test(ws)` a
@@ -401,27 +411,23 @@ and fail.
 Such tests are usually slower than the 5s Vitest allows by default, so raise
 `testTimeout` in your Vitest config.
 
-#### A failure that will not go away
+#### Rerunning a failure
 
-The install and the Vitest run are executed so that a non-zero exit is read
-rather than raised, which is what lets a failure be reported with the command
-and the end of its output instead of a bare exit code. The cost is that such
-a run is a *successful* execution as far as the engine is concerned, so it is
-cached like any other: a failure caused by something transient — a registry
-blip, or Vitest failing to start a worker because the machine was saturated —
-is replayed on every later run, with the same message every time, which reads
-exactly like a deterministic failure.
+Nothing that failed is kept for a later session: not a failed install or build,
+and not a Vitest run with a failed check. So a failure from something
+transient, such as a registry blip, can go away when you run the check again.
+If Vitest fails to start a worker because the machine is saturated, run fewer
+checks at once (`dagger check -j 4`).
 
-If a failure looks like it should not be happening, and especially if it is
-identical across runs and mentions workers or the network rather than your
-assertions, drop the cached result and run it again:
-
-```shell
-dagger core engine local-cache prune
-```
-
-Running fewer checks at once (`dagger check -j 4`) avoids the saturation that
-causes the worker variety in the first place.
+A rerun runs the project's selected tests again, but a check that passed before
+can be kept as it is: in a workspace with a content identity, such as a Git
+ref, the engine keeps a passing check by its inputs, whichever other checks of
+its project failed, so that check reports its earlier pass whether or not its
+test passes in the new run. A local directory has no such identity, and its
+checks read the new results. So in a Git-ref workspace, tests whose outcome
+depends on something outside the check's inputs, such as two tests that claim
+the same resource, can leave every check of a project passed over several runs
+although no run passed them all.
 
 ### As a library
 

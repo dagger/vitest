@@ -295,17 +295,17 @@ type E2e {
     assert(pairFailed, "a subset holding a failing file passed")
 
     let outside = { pair.get(key: "src/a.test.tsx").path } rescue {
-      err: Error => "rejected"
+      err: Error! => "rejected"
     }
     assert(outside == "rejected", "get accepted a key outside the subset")
 
     let unknown = { tests.subset(keys: ["src/nope.test.ts"]).keys.join(","); "accepted" } rescue {
-      err: Error => "rejected"
+      err: Error! => "rejected"
     }
     assert(unknown == "rejected", "subset accepted an unknown key")
 
     let duplicate = { tests.subset(keys: [one, one]).keys.join(","); "accepted" } rescue {
-      err: Error => "rejected"
+      err: Error! => "rejected"
     }
     assert(duplicate == "rejected", "subset accepted a duplicate key")
 
@@ -356,7 +356,7 @@ type E2e {
     run(tests.get(key: one).test(ws, selection: only))
     run(tests.get(key: "top").test(ws, selection: files))
     let failed = { run(tests.get(key: "fails").test(ws, selection: only)); "passed" } rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assert(failed.contains("fails failed"), "the failing test check did not report its failure: " + failed)
 
@@ -629,7 +629,7 @@ type E2e {
       vitest(flags: ["--no-such-flag"]).projects(ws).get(key: ".").list(ws)
       "listed"
     } rescue {
-      err: Error => "failed"
+      err: Error! => "failed"
     }
     assert(badFlag == "failed", "list ignored the flags setting")
 
@@ -640,7 +640,7 @@ type E2e {
       vitest.projects(broken).get(key: ".").list(broken)
       "listed"
     } rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assert(brokenList.contains("vitest list failed"), "list hid a collection error: " + brokenList)
 
@@ -669,7 +669,7 @@ type E2e {
   """
   let outcome(tool: Vitest!, ws: Workspace!, path: String!): String! {
     { tool.projects(ws).get(key: path).test(ws); "passed" } rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
   }
 
@@ -884,7 +884,13 @@ type E2e {
   Selection has to go through the CLI: direct Dang calls do not apply the
   engine's filtered collection view.
   """
-  let cli(ws: Workspace!, fixture: Directory!, args: [String!]!, settings: String!): Container! {
+  let cli(
+    ws: Workspace!,
+    fixture: Directory!,
+    args: [String!]!,
+    settings: String!,
+    attempt: String! = "",
+  ): Container! {
     container
       .from("alpine:3.23")
       # Workspace.search runs on the client, here this container, with
@@ -901,13 +907,28 @@ type E2e {
         "[modules.vitest]\nsource = \"/source\"\n" + (if (settings == "") { "" } else { "\n[modules.vitest.settings]\n" + settings + "\n" }),
       )
       .withWorkdir("/work")
+      # Each attempt is its own exec: the engine would otherwise answer a
+      # repeated session with the first one's.
+      .withEnvVariable("DAGGER_VITEST_E2E_ATTEMPT", attempt)
       .withExec(["/dev/.dagger/dagger"] + args, expect: ReturnType.ANY, daggerInDaggerNewSession: true)
   }
 
   """
-  Run `dagger check` with args through the CLI and return its report output
-  after asserting its exit status and check totals and that it contains
-  every message.
+  Return the report output of a `dagger check` run after asserting its exit
+  status and check totals and that it contains every message.
+  """
+  let checkedOutput(result: Container!, passed: Int!, failed: Int!, messages: [String!]!): String! {
+    let output = result.stdout + result.stderr
+    assert((result.exitCode == 0) == (failed == 0), "unexpected check exit status:\n" + output)
+    assert(checkSummaryMatches(output, passed, failed), "unexpected Dagger check totals:\n" + output)
+    messages.map { message =>
+      assert(output.contains(message), "missing " + message + ":\n" + output)
+    }
+    output
+  }
+
+  """
+  Run `dagger check` with args through the CLI and return its checkedOutput.
   """
   let selectedCheck(
     ws: Workspace!,
@@ -917,15 +938,10 @@ type E2e {
     failed: Int! = 0,
     messages: [String!]! = [],
     settings: String! = "",
+    attempt: String! = "",
   ): String! {
-    let result = cli(ws, fixture, ["--progress=report", "check", "--generated=false"] + args, settings)
-    let output = result.stdout + result.stderr
-    assert((result.exitCode == 0) == (failed == 0), "unexpected check exit status:\n" + output)
-    assert(checkSummaryMatches(output, passed, failed), "unexpected Dagger check totals:\n" + output)
-    messages.map { message =>
-      assert(output.contains(message), "missing " + message + ":\n" + output)
-    }
-    output
+    let result = cli(ws, fixture, ["--progress=report", "check", "--generated=false"] + args, settings, attempt)
+    checkedOutput(result, passed, failed, messages)
   }
 
   """
@@ -992,7 +1008,7 @@ type E2e {
       fixture,
       ["--vitest-project=p1", "--vitest-test-file=a.test.js", "--vitest-test=foo"],
       passed: 1,
-      messages: ["vitest-project=p1&vitest-test-file=a.test.js&vitest-test=foo"],
+      messages: ["vitest-project=p1 vitest-test-file=a.test.js vitest-test=foo"],
     )
     null
   }
@@ -1094,6 +1110,26 @@ type E2e {
   }
 
   """
+  The rows of the table `check -l` prints between its two rules, cells joined
+  by a space. It leaves blank the leading cells that repeat the row above, so
+  a row takes the cells it lacks from that one.
+  """
+  let listedRows(output: String!): [String!]! {
+    let none: [String!]! = []
+    output.split("\n").reduce({{rules: 0, above: none, rows: none}}) { table, line =>
+      let words = line.split(" ").filter { word => word != "" }
+      if (line.hasPrefix("---")) {
+        {{rules: table.rules + 1, above: table.above, rows: table.rows}}
+      } else if (table.rules != 1) {
+        table
+      } else {
+        let row = table.above.dropLast(words.length) + words
+        {{rules: table.rules, above: row, rows: table.rows + [row.join(" ")]}}
+      }
+    }.rows
+  }
+
+  """
   Listing runs no tool: a project that cannot be installed and one whose
   config cannot be loaded both list every test of every file.
   """
@@ -1101,17 +1137,16 @@ type E2e {
     let listed = cli(ws, brokenSetupFixture, ["--progress=report", "check", "-l", "--all", "--generated=false"], "")
     let output = listed.stdout + listed.stderr
     assert(listed.exitCode == 0, "listing failed:\n" + output)
+    let rows = listedRows(output)
     ["p1", "p2"].map { p =>
       ["a.test.js", "b.test.js", "unused.test.js"].map { f =>
         ["foo", "bar", "other"].map { t =>
+          let cells = p + " " + f + " " + t
+          # The MODULE column is left out when one module owns every listed
+          # check, so accept the row with and without it.
           assert(
-            output.split("\n").any { line =>
-              # The MODULE column is left out when one module owns every
-              # listed check, so accept the row with and without it.
-              let cells = line.split(" ").filter { word => word != "" }
-              cells.takeFirst(4) == ["vitest", p, f, t] or cells.takeFirst(3) == [p, f, t]
-            },
-            "missing " + p + " " + f + " " + t + ":\n" + output,
+            rows.any { row => row == cells or row == "vitest " + cells },
+            "missing " + cells + ":\n" + output,
           )
         }
       }
@@ -1361,6 +1396,272 @@ type E2e {
       ["--vitest-test=HelloWorld > renders properly"],
       passed: 1,
     )
+    null
+  }
+
+  """
+  An npm project whose every Vitest run appends a line to counter, a file in
+  the module's npm cache volume, which outlives the run.
+  """
+  let countedProject(counter: String!): Directory! {
+    npmProject
+      .withNewFile("vitest.config.mjs", "export default { test: { globalSetup: './count.mjs' } }\n")
+      .withNewFile(
+        "count.mjs",
+        "import { appendFileSync, mkdirSync } from 'node:fs'\nimport { dirname } from 'node:path'\nexport default () => {\n  mkdirSync(dirname('" + counter + "'), { recursive: true })\n  appendFileSync('" + counter + "', 'run\\n')\n}\n",
+      )
+  }
+
+  """
+  JavaScript defining runs(file): how many lines a counter holds.
+  """
+  let countRuns: String! = "import { readFileSync } from 'node:fs'\nconst runs = (file) => readFileSync(file, 'utf8').split('\\n').filter(Boolean).length\n"
+
+  """
+  One failing test, naming the run that failed it, and one passing test.
+  """
+  let countingTests(counter: String!, name: String!): String! {
+    countRuns
+      + "import { test } from 'vitest'\ntest('fails " + name + "', () => { throw new Error('" + name + " failed in run ' + runs('" + counter + "')) })\ntest('passes " + name + "', () => {})\n"
+  }
+
+  """
+  A failed run is not kept for the next session. fails has a failing and a
+  passing test in each of two files, passes only passing ones. Across two
+  sessions on one engine, fails runs Vitest once in each and passes runs it
+  once in all, and every check reports its own result both times. The last
+  session asks probe how often each ran.
+
+  The sessions run one check at a time: the engine joins identical execs that
+  overlap, which would hide a project running Vitest once per check.
+  """
+  rerunFailedCheck(ws: Workspace!): Void @check {
+    let counters = "/root/.npm/dagger-vitest-e2e/" + UUID.v7
+    let fails = counters + "/fails"
+    let passes = counters + "/passes"
+    let fixture = directory
+      .withDirectory(
+        "fails",
+        countedProject(fails)
+          .withNewFile("a.test.js", countingTests(fails, "one"))
+          .withNewFile("b.test.js", countingTests(fails, "two")),
+      )
+      .withDirectory(
+        "passes",
+        countedProject(passes)
+          .withNewFile("c.test.js", "import { test } from 'vitest'\ntest('three', () => {})\ntest('four', () => {})\n"),
+      )
+      .withDirectory(
+        "probe",
+        npmProject.withNewFile(
+          "probe.test.js",
+          countRuns + "import { test } from 'vitest'\ntest('counts', () => { throw new Error('counted fails=' + runs('" + fails + "') + ' passes=' + runs('" + passes + "')) })\n",
+        ),
+      )
+    let both = ["--parallel=1", "--vitest-project=fails", "--vitest-project=passes"]
+    selectedCheck(ws, fixture, both, passed: 4, failed: 2, messages: ["one failed in run 1", "two failed in run 1"], attempt: "1")
+    selectedCheck(ws, fixture, both, passed: 4, failed: 2, messages: ["one failed in run 2", "two failed in run 2"], attempt: "2")
+    selectedCheck(ws, fixture, ["--vitest-project=probe"], passed: 0, failed: 1, messages: ["counted fails=2 passes=1"])
+    null
+  }
+
+  """
+  An npm project whose package.json script appends a line to counter, prints
+  how many lines it holds and fails.
+  """
+  let failingScriptProject(script: String!, step: String!, counter: String!): Directory! {
+    let command = "mkdir -p $(dirname " + counter + ") && echo run >> " + counter + " && echo " + step + " run $(wc -l < " + counter + ") && false"
+    npmProject
+      .withNewFile(
+        "package.json",
+        "{\"name\":\"n\",\"type\":\"module\",\"scripts\":{\"" + script + "\":\"" + command + "\"},\"devDependencies\":{\"vitest\":\"^4.1.11\"}}\n",
+      )
+      .withNewFile("a.test.js", "import { test } from 'vitest'\ntest('one', () => {})\ntest('two', () => {})\n")
+  }
+
+  """
+  One session over a project whose install fails and one whose build fails:
+  both checks of each report the step's run number session.
+  """
+  let failedSetupSession(ws: Workspace!, fixture: Directory!, session: String!): String! {
+    selectedCheck(
+      ws,
+      fixture,
+      ["--parallel=1", "--vitest-project=installs", "--vitest-project=builds"],
+      passed: 0,
+      failed: 4,
+      messages: [
+        "Vitest project installs: install failed (npm",
+        "install run " + session,
+        "Vitest project builds: build failed",
+        "build run " + session,
+      ],
+      settings: "build = true",
+      attempt: session,
+    )
+  }
+
+  """
+  A failed install or build is not kept either: each of two sessions runs
+  the step once more.
+  """
+  rerunFailedSetupCheck(ws: Workspace!): Void @check {
+    let counters = "/root/.npm/dagger-vitest-e2e/" + UUID.v7
+    let fixture = directory
+      .withDirectory("installs", failingScriptProject("postinstall", "install", counters + "/install"))
+      .withDirectory("builds", failingScriptProject("build", "build", counters + "/build"))
+    failedSetupSession(ws, fixture, "1")
+    failedSetupSession(ws, fixture, "2")
+    null
+  }
+
+  """
+  `dagger check` with args on the Git ref url, in a session of its own.
+  """
+  let gitRefCheck(url: String!, args: [String!]!, attempt: String!): Container! {
+    container
+      .from("alpine:3.23")
+      .withEnvVariable("NO_COLOR", "1")
+      .withWorkdir("/elsewhere")
+      .withEnvVariable("DAGGER_VITEST_E2E_ATTEMPT", attempt)
+      .withExec(
+        ["/dev/.dagger/dagger", "-W", url, "--progress=report", "check", "--generated=false"] + args,
+        expect: ReturnType.ANY,
+        daggerInDaggerNewSession: true,
+      )
+  }
+
+  """
+  The rerun rules in a Git-ref workspace, as CI has, where the engine keeps a
+  check by the content of its inputs. Across two sessions on one engine, a
+  project with failing tests, one whose install fails and one whose build fails
+  each run again, a project whose tests all pass does not, and a check that
+  passed beside a failing one is kept, though its test would fail if the check
+  read the second run. The last session asks probe how often each ran.
+  """
+  rerunGitRefCheck(ws: Workspace!): Void @check {
+    let counters = "/root/.npm/dagger-vitest-e2e/" + UUID.v7
+    let fails = counters + "/fails"
+    let passes = counters + "/passes"
+    let install = counters + "/install"
+    let build = counters + "/build"
+    # One dagger.toml serves every project, and it turns the build step on.
+    let buildable = "{\"name\":\"n\",\"type\":\"module\",\"scripts\":{\"build\":\"true\"},\"devDependencies\":{\"vitest\":\"^4.1.11\"}}\n"
+    let repo = directory
+      .withDirectory("module", ws.directory("/", exclude: ["**/node_modules", ".git", ".dagger", "dagger.toml"]))
+      .withNewFile("dagger.toml", "[modules.vitest]\nsource = \"module\"\n\n[modules.vitest.settings]\nbuild = true\n")
+      .withDirectory(
+        "fails",
+        countedProject(fails)
+          .withNewFile("package.json", buildable)
+          .withNewFile("a.test.js", countingTests(fails, "one"))
+          .withNewFile("b.test.js", countingTests(fails, "two"))
+          .withNewFile(
+            "c.test.js",
+            countRuns + "import { test } from 'vitest'\ntest('passes in the first run', () => { if (runs('" + fails + "') > 1) throw new Error('read a later run') })\n",
+          ),
+      )
+      .withDirectory(
+        "passes",
+        countedProject(passes)
+          .withNewFile("package.json", buildable)
+          .withNewFile("d.test.js", "import { test } from 'vitest'\ntest('three', () => {})\ntest('four', () => {})\n"),
+      )
+      .withDirectory("installs", failingScriptProject("postinstall", "install", install))
+      .withDirectory("builds", failingScriptProject("build", "build", build))
+      .withDirectory(
+        "probe",
+        npmProject
+          .withNewFile("package.json", buildable)
+          .withNewFile(
+            "probe.test.js",
+            countRuns + "import { test } from 'vitest'\ntest('counts', () => { throw new Error('counted fails=' + runs('" + fails + "') + ' passes=' + runs('" + passes + "') + ' install=' + runs('" + install + "') + ' build=' + runs('" + build + "')) })\n",
+          ),
+      )
+    let server = container
+      .from("alpine:3.23")
+      .withExec(["apk", "add", "--no-cache", "git", "git-daemon"])
+      .withDirectory("/repo", repo)
+      .withWorkdir("/repo")
+      .withExec(["sh", "-c", "git init -q -b main && git add -A && git -c user.email=e2e@localhost -c user.name=e2e commit -qm fixture && git clone -q --bare . /srv/repo.git"])
+      .withExposedPort(9418)
+      .withDefaultArgs(["git", "daemon", "--export-all", "--base-path=/srv"])
+      .asService
+    server.start
+    # A Git URL's host needs a dot, which a service's hostname lacks, so the
+    # URL holds the server's address.
+    let address = container
+      .from("alpine:3.23")
+      .withServiceBinding("git", server)
+      .withEnvVariable("DAGGER_VITEST_E2E_ATTEMPT", counters)
+      .withExec(["sh", "-c", "getent hosts git | cut -d' ' -f1"])
+      .stdout
+      .trimSpace
+    let url = "git://" + address + "/repo.git@main"
+
+    # One check at a time, as in rerunFailedCheck.
+    let selected = ["--parallel=1", "--vitest-project=fails", "--vitest-project=passes", "--vitest-project=installs", "--vitest-project=builds"]
+    checkedOutput(
+      gitRefCheck(url, selected, counters + "/1"),
+      passed: 5,
+      failed: 6,
+      messages: ["one failed in run 1", "two failed in run 1", "install run 1", "build run 1"],
+    )
+    checkedOutput(
+      gitRefCheck(url, selected, counters + "/2"),
+      passed: 5,
+      failed: 6,
+      messages: ["one failed in run 2", "two failed in run 2", "install run 2", "build run 2"],
+    )
+    checkedOutput(
+      gitRefCheck(url, ["--vitest-project=probe"], counters + "/probe"),
+      passed: 0,
+      failed: 1,
+      messages: ["counted fails=2 passes=1 install=2 build=2"],
+    )
+    null
+  }
+
+  """
+  A failure the checks of a run share is written once in the report that the
+  failed exec's error carries: ten checks each report a 10 KB config error
+  whole, which ten copies could not fit.
+  """
+  longFailureCheck: Void @check {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+    let ws = npmProject
+      .withNewFile(
+        "vitest.config.mjs",
+        "throw new Error('CONFIG-STARTS ' + 'x'.repeat(10000) + ' CONFIG-ENDS')\nexport default {}\n",
+      )
+      .withNewFile(
+        "long.test.js",
+        names.reduce("import { test } from 'vitest'\n") { file, name => file + "test('" + name + "', () => {})\n" },
+      )
+      .asWorkspace
+    let files = vitest.projects(ws).get(key: ".").testFiles(ws)
+    names.map { name =>
+      let check = files.get(key: "long.test.js").tests.get(key: name).test(ws, selection: files)
+      assert(check.pass == false, name + " passed")
+      let message = check.error.message ?? ""
+      assert(
+        message.contains("CONFIG-STARTS x") and message.contains("x CONFIG-ENDS"),
+        name + " lost part of the failure:\n" + message,
+      )
+    }
+    null
+  }
+
+  """
+  The unit tests of the report helper: the bounded report a failed run prints
+  and the results read back from it.
+  """
+  reportHelperCheck(ws: Workspace!): Void @check {
+    container
+      .from("node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4")
+      .withDirectory("/helpers", ws.directory("/helpers", include: ["vitest-report*.mjs", "vitest-run.sh"]))
+      .withExec(["node", "--test", "/helpers/vitest-report.test.mjs"])
+      .sync
     null
   }
 
