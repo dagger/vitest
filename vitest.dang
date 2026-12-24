@@ -793,15 +793,21 @@ type Vitest {
   }
 
   """
-  Where the shared run writes its report and its output.
+  Where the shared run writes its report, its output and its results.
   """
   let reportDir: String! = "/dagger-vitest-report"
 
   """
-  Run one vitest command for every selected test check of a project, then
-  index its JSON report into one bounded result per check. Every check of
-  the project calls this with the same arguments, so the engine runs both
-  once. selection holds the selected files and tests, in byte order.
+  Where the shared run's script, report helper and selection are in the test
+  container.
+  """
+  let testScriptDir: String! = "/opt/dagger-vitest"
+
+  """
+  Run one vitest command for every selected test check of a project and index
+  its JSON report into one bounded result per check, in one exec. selection
+  holds the selected files and tests, in byte order. It returns results
+  whatever happens, so that every check of the session reads this one run.
   """
   let sharedRun(
     ws: Workspace!,
@@ -818,46 +824,68 @@ type Vitest {
       # that failures quote, unless the flags name reporters of their own.
       let none: [String!]! = []
       let console = if (flags.any { flag => flag.hasPrefix("--reporter") }) { none } else { ["--reporter=default"] }
-      # No cache buster here: every check of the project must build this
-      # exact command, so that the engine runs it once.
+      let bail = if (flags.any { flag => flag.hasPrefix("--bail") }) { "true" } else { "false" }
+      let selected = JSON.encode(selection.map { s => {{file: s.file, names: s.names, statics: s.statics}} })
+      # No cache buster here: a run that passed is kept, and a run that failed
+      # is a failed exec, which is not.
       let executed = testRunner(ws, project, remove)
         # Owned by the base image's user, who writes the report.
         .withDirectory(reportDir, directory, inheritOwner: true)
+        .withMountedFile(testScriptDir + "/vitest-run.sh", currentModule.source.file("helpers/vitest-run.sh"))
+        .withMountedFile(testScriptDir + "/vitest-report.mjs", reportHelper)
+        .withNewFile(testScriptDir + "/selection.json", selected)
         .withExec(
-          vitestCommand(ws, project) + flags + console + [
-            "--reporter=json",
-            "--outputFile.json=" + reportDir + "/report.json",
-          ] + args,
-          redirectStdout: reportDir + "/stdout.log",
-          redirectStderr: reportDir + "/stderr.log",
+          ["sh", testScriptDir + "/vitest-run.sh", containerPath(project.path) + "/", bail, reportDir]
+            + vitestCommand(ws, project) + flags + console + [
+              "--reporter=json",
+              "--outputFile.json=" + reportDir + "/report.json",
+            ] + args,
           daggerInDaggerNewSession: true,
-          # Required: failing tests exit non-zero and the report has to be
-          # read out of this container afterwards. So a run that failed for a
-          # reason that was not the tests — a worker Vitest could not start on
-          # a saturated machine — is cached as a result too, and replays
-          # identically until pruned. See "A failure that will not go away".
-          expect: ReturnType.ANY,
         )
-      let indexed = helperImage
-        .withDirectory("/report", executed.directory(reportDir))
-        .withFile("/vitest-report.mjs", reportHelper)
-        .withNewFile(
-          "/selection.json",
-          JSON.encode(selection.map { s => {{file: s.file, names: s.names, statics: s.statics}} }),
-        )
-        .withExec([
-          "bun",
-          "/vitest-report.mjs",
-          "--report", "/report/report.json",
-          "--stdout", "/report/stdout.log",
-          "--stderr", "/report/stderr.log",
-          "--selection", "/selection.json",
-          "--root", containerPath(project.path) + "/",
-          "--exit-code", `${executed.exitCode}`,
-          "--bail", if (flags.any { flag => flag.hasPrefix("--bail") }) { "true" } else { "false" },
-          "--output", "/results",
-        ])
-      VitestTestResults(results: indexed.directory("/results"), failure: null, selection: selection)
+      indexedResults(executed, selected, selection)
+    }
+  }
+
+  """
+  The results a shared run's exec leaves. The exec fails when a check does, so
+  that the engine does not keep it, and what it printed is then all that
+  survives it: the results are rebuilt from that.
+  """
+  let indexedResults(
+    executed: Container!,
+    selected: String!,
+    selection: [VitestTestSelection!]!,
+  ): VitestTestResults! {
+    {
+      VitestTestResults(
+        results: executed.directory(reportDir + "/results").sync,
+        failure: null,
+        selection: selection,
+      )
+    } rescue {
+      err: GraphQLError! => {
+        let exec = JSON.decode(err.extensions) :: {{ _type: String, exitCode: Int, stdout: String, stderr: String }}!
+        if (exec._type != "EXEC_ERROR") {
+          VitestTestResults(results: directory, failure: "running vitest failed: " + err.message, selection: selection)
+        } else {
+          let results = helperImage
+            .withMountedFile("/vitest-report.mjs", reportHelper)
+            .withNewFile("/selection.json", selected)
+            .withNewFile("/failed.json", exec.stdout ?? "")
+            .withNewFile("/stderr.log", exec.stderr ?? "")
+            .withExec([
+              "bun",
+              "/vitest-report.mjs",
+              "--from-failed", "/failed.json",
+              "--stderr", "/stderr.log",
+              "--selection", "/selection.json",
+              "--exit-code", toString(exec.exitCode ?? 0),
+              "--output", "/results",
+            ])
+            .directory("/results")
+          VitestTestResults(results: results, failure: null, selection: selection)
+        }
+      }
     }
   }
 
@@ -1295,6 +1323,19 @@ type VitestTestFiles @collection {
   }
 
   """
+  Results of the selected tests of this project, from one vitest run of them.
+
+  Every check of the project asks for this on the same collection, so the
+  engine runs it once. It is scoped to the session: a run in which a test
+  fails is a failed exec, which the engine keeps for no later session, and
+  these results are read back from its error. Kept longer, they would replay
+  that failure.
+  """
+  testResults(ws: Workspace!): VitestTestResults! @cache(policy: FunctionCachePolicy.PER_SESSION) {
+    project.runTests(ws, self)
+  }
+
+  """
   Run the selected test files in this project, in one vitest invocation.
   This is a plain function, not a check: `dagger check` runs each test's own
   check instead.
@@ -1437,7 +1478,7 @@ type VitestTest {
   the active selection, so that every check builds the same command.
   """
   test(ws: Workspace!, selection: VitestTestFiles!): Void @check {
-    project.runTests(ws, selection).assertPassed(project.path, path, name)
+    selection.testResults(ws).assertPassed(project.path, path, name)
   }
 }
 
@@ -1458,7 +1499,7 @@ type VitestTestResults {
   let results: Directory!
 
   """
-  Why the run could not start (the install or the build failed), or null.
+  Why there are no results (setting up the run failed), or null.
   """
   let failure: String
 
