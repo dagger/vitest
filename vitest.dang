@@ -541,21 +541,15 @@ type Vitest {
   }
 
   """
-  The install root with its dependencies installed. The install may have
-  failed: read exitCode.
+  The install root with its dependencies installed. Evaluating it fails when
+  the install does (see installFailure), and a failed exec is not kept, so the
+  next session installs again.
   """
   let installed(ws: Workspace!, root: String!): Container! {
     nodeBase(packageManagerFor(ws, root))
       .withDirectory(containerPath(root), installInputs(ws, root))
       .withWorkdir(containerPath(root))
-      # ANY so installFailure can quote the command and its output; a strictly
-      # failing exec raises with only "exit code: N" and its filesystem is
-      # gone. The trade is that a failed install is a successful exec and is
-      # cached, so a transient one replays until the cache is pruned. Making
-      # this strict and asking a second ANY exec for the message would not
-      # help: expect is part of the exec cache key, so the two never share
-      # work and every successful install would run twice.
-      .withExec(installCommand(ws, root), expect: ReturnType.ANY)
+      .withExec(installCommand(ws, root))
   }
 
   """
@@ -567,19 +561,37 @@ type Vitest {
     if (root == null) {
       null
     } else {
-      let ran = installed(ws, root ?? ".")
-      let code = ran.exitCode
-      if (code == 0) {
-        null
-      } else {
-        "install failed (" + installCommand(ws, root ?? ".").join(" ") + ", exit " + toString(code) + "):\n"
-          + lastLines(ran, 15)
+      syncFailure(installed(ws, root ?? "."), "install", installCommand(ws, root ?? ".").join(" ") + ", ")
+    }
+  }
+
+  """
+  Why evaluating a container failed, naming the step, or null. A failed exec
+  is reported with command, if given, its exit code and the end of its output.
+  Without one, exit 127 means something was not found, which the error output
+  says by itself.
+  """
+  let syncFailure(ctr: Container!, step: String!, command: String!): String {
+    {
+      ctr.sync
+      null
+    } rescue {
+      err: GraphQLError! => {
+        let exec = JSON.decode(err.extensions) :: {{ _type: String, exitCode: Int, stdout: String, stderr: String }}!
+        if (exec._type != "EXEC_ERROR") {
+          step + " failed: " + err.message
+        } else if (command == "" and exec.exitCode == 127) {
+          (exec.stderr ?? "").trim(" \n")
+        } else {
+          step + " failed (" + command + "exit " + toString(exec.exitCode ?? 0) + "):\n"
+            + lastLines(exec.stdout ?? "", exec.stderr ?? "", 15)
+        }
       }
     }
   }
 
-  let lastLines(ran: Container!, count: Int!): String! {
-    (ran.stdout.trim(" \n") + "\n" + ran.stderr.trim(" \n")).trim(" \n").split("\n").takeLast(count).join("\n")
+  let lastLines(stdout: String!, stderr: String!, count: Int!): String! {
+    (stdout.trim(" \n") + "\n" + stderr.trim(" \n")).trim(" \n").split("\n").takeLast(count).join("\n")
   }
 
   """
@@ -608,15 +620,27 @@ type Vitest {
   }
 
   """
-  Container that runs Vitest, with the project as the working directory. With
-  a package.json at or above the project, the install root's dependencies are
-  installed and the source laid over them; otherwise npx fetches Vitest on
-  demand. The install must have succeeded: see installFailure.
+  Container that runs Vitest: the project's container, built first when build
+  is set. Evaluating it fails when the install or the build does.
+  """
+  let runner(ws: Workspace!, project: VitestProject!): Container! {
+    let ctr = projectContainer(ws, project)
+    if (build) {
+      ctr.withExec([packageManagerFor(ws, installRoot(ws, project.path) ?? project.path), "run", "build"])
+    } else {
+      ctr
+    }
+  }
+
+  """
+  The project as the working directory, before any build. With a package.json
+  at or above the project, the install root's dependencies are installed and
+  the source laid over them; otherwise npx fetches Vitest on demand.
 
   The source leaves out the packages the project does not depend on, so that
   editing one does not rerun this project's tests: see unrelatedDirs.
   """
-  let runner(ws: Workspace!, project: VitestProject!): Container! {
+  let projectContainer(ws: Workspace!, project: VitestProject!): Container! {
     let root = installRoot(ws, project.path)
     let mount = root ?? project.path
     let source = ws.directory(
@@ -654,12 +678,7 @@ type Vitest {
     # mounted through includeExtraFiles still wins: merging an empty directory
     # over it changes nothing. Tests that read git history need that setting.
     let rooted = extra.withDirectory("/src/.git", directory)
-    let workdir = rooted.withWorkdir(containerPath(project.path))
-    if (build) {
-      workdir.withExec([packageManagerFor(ws, mount), "run", "build"], expect: ReturnType.ANY)
-    } else {
-      workdir
-    }
+    rooted.withWorkdir(containerPath(project.path))
   }
 
   let wrapperPath: String! = "/opt/dagger-vitest/vitest"
@@ -682,22 +701,54 @@ type Vitest {
     } else if (code == 127) {
       ran.stderr.trim(" \n")
     } else {
-      step + " failed (exit " + toString(code) + "):\n" + lastLines(ran, 15)
+      step + " failed (exit " + toString(code) + "):\n" + lastLines(ran.stdout, ran.stderr, 15)
     }
   }
 
   """
-  Why the install or the build step of a project failed, naming the step, or
-  null.
+  Why preparing the base image, installing, or building a project failed,
+  naming the step, or null. Each is evaluated on its own, so that a failure is
+  reported as that step's.
   """
   let setupFailure(ws: Workspace!, project: VitestProject!): String {
-    let install = installFailure(ws, project)
-    if (install != null) {
-      install
-    } else if (build == false) {
-      null
+    let root = installRoot(ws, project.path)
+    let pm = if (root == null) { "npm" } else { packageManagerFor(ws, root ?? ".") }
+    let base = syncFailure(nodeBase(pm), "preparing the base image", "")
+    if (base != null) {
+      base
     } else {
-      stepFailure(runner(ws, project), "build")
+      let install = installFailure(ws, project)
+      if (install != null) {
+        install
+      } else {
+        let prepared = syncFailure(projectContainer(ws, project), "preparing the project", "")
+        if (prepared != null) {
+          prepared
+        } else if (build == false) {
+          null
+        } else {
+          syncFailure(runner(ws, project), "build", "")
+        }
+      }
+    }
+  }
+
+  """
+  Why the test container could not be prepared, or null: a setup step, or what
+  the shared run adds for itself. Container evaluation is lazy, so without
+  this a failure in either would surface as Vitest's.
+  """
+  let preparationFailure(ws: Workspace!, project: VitestProject!, remove: [String!]!): String {
+    let setup = setupFailure(ws, project)
+    if (setup != null) {
+      setup
+    } else {
+      let library = syncFailure(libraryInstall, "installing the OpenTelemetry reporter", "")
+      if (library != null) {
+        library
+      } else {
+        syncFailure(testRunner(ws, project, remove), "preparing the test container", "")
+      }
     }
   }
 
@@ -816,7 +867,7 @@ type Vitest {
     remove: [String!]!,
     selection: [VitestTestSelection!]!,
   ): VitestTestResults! {
-    let setup = setupFailure(ws, project)
+    let setup = preparationFailure(ws, project, remove)
     if (setup != null) {
       VitestTestResults(results: directory, failure: setup, selection: selection)
     } else {
@@ -895,6 +946,13 @@ type Vitest {
   so no caller runs rollup or installs the build toolchain on first use.
   """
   let buildLibrary: Directory! {
+    libraryInstall.directory("/src")
+  }
+
+  """
+  The container that installs what the otel library imports.
+  """
+  let libraryInstall: Container! {
     # Only the two files the install reads, and the bundle itself: everything
     # else about the module leaves this untouched.
     let shipped = currentModule.source.filter(include: ["dist/**", "package.json", "bun.lock"])
@@ -910,7 +968,6 @@ type Vitest {
       # build toolchain does not, and leaving it out drops the mount from
       # 163M to 69M.
       .withExec(["bun", "install", "--production", "--frozen-lockfile"])
-      .directory("/src")
   }
 
   """
@@ -1076,11 +1133,11 @@ type VitestProject {
   }
 
   # `vitest list` output, restricted to the given test files with their
-  # same-named decoys removed. Raises when the install or the listing fails.
+  # same-named decoys removed. Raises when the setup or the listing fails.
   let listOutput(ws: Workspace!, ctr: Container!, files: [String!]!): String! {
-    let install = tool.installFailure(ws, self)
-    if (install != null) {
-      raise "Vitest project " + path + ": " + (install ?? "")
+    let setup = tool.setupFailure(ws, self)
+    if (setup != null) {
+      raise "Vitest project " + path + ": " + (setup ?? "")
     }
     let prefix = tool.containerPath(path) + "/"
     let listed = ctr
@@ -1091,7 +1148,7 @@ type VitestProject {
       )
     # Vitest can report collection errors on stderr and still exit 0.
     let failure = if (listed.exitCode == 0 and listed.stderr.toLower.contains("unhandled error")) {
-      "vitest list failed (unhandled errors):\n" + tool.lastLines(listed, 15)
+      "vitest list failed (unhandled errors):\n" + tool.lastLines(listed.stdout, listed.stderr, 15)
     } else {
       tool.stepFailure(listed, "vitest list")
     }
