@@ -149,12 +149,13 @@ An assertion message keeps at most its first 32 KiB and Vitest's captured
 output its last 32 KiB, and a cut is marked. Logs and test spans belong to the
 check that starts the shared run; the other checks share its result.
 
-A run that exits 0 with every selected check passing is kept: running unchanged
-tests again reuses it. Any other run is not, so it runs again the next time a
-session asks for its results, such as a rerun of a failed check. The run exits
-with Vitest's status, or with 1 when Vitest exited 0 and a selected check
-failed, and the engine keeps no failed exec. The results of a failed run are
-read from what it printed, a report of the failed checks cut to fit: when many or long messages don't fit, they are cut shorter, and then left
+A run that exits 0 with every selected check passing is kept: running
+unchanged tests again reuses it. Any other run is not, so it runs again the
+next time a session asks for its results, such as a rerun of a failed check.
+The run exits with Vitest's status, or with 1 when Vitest exited 0 and a
+selected check failed, and the engine keeps no failed exec. The results of a
+failed run are read from what it printed, a report of the failed checks cut to
+fit: when many or long messages don't fit, they are cut shorter, and then left
 out, and a message that was cut or left out says so. If even the list of
 failed checks does not fit, every check of the run fails with "too many failed
 tests to report".
